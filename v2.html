@@ -335,6 +335,15 @@
   .rf-card-label { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
   .rf-card-value { font-family: ui-monospace, monospace; font-size: 23px; font-weight: 800; color: var(--ink); }
   .rf-card-desc { font-size: 12px; color: var(--faint); margin-bottom: 8px; }
+  .rf-card-wide { grid-column: 1 / -1; }
+  .vu-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; margin: 6px 0 12px; }
+  @media (max-width: 620px) { .vu-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .vu-stat { border-left: 2px solid var(--line-strong); padding: 2px 0 2px 10px; min-width: 0; }
+  .vu-stat-k { font-size: 10.5px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; }
+  .vu-stat-v { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .vu-stat-s { font-size: 11px; color: var(--muted); }
+  .rf-leyenda-vu { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+  .rf-leyenda-vu i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
   @media (max-width: 480px) { .rf-card-value { font-size: 19px; } }
 
   /* ---------------- explorer controls ---------------- */
@@ -1364,8 +1373,8 @@ const RF_CARDS = [
   { key: "balance", label: "Balance diario", desc: "Lo que entra menos lo que sale. Positivo: el embalse sube." },
   { key: "nivel", label: "Cota del embalse", desc: "Contra las bandas de alerta de cada mes y la cota máxima de operación." },
   { key: "volumen_util_hm3", label: "Volumen útil", desc: "Agua aprovechable para generación, contra las bandas de alerta del mes." },
-  { key: "vu_pct", label: "Volumen útil (%)", desc: "Porcentaje del volumen útil máximo de hoy y cuánto ha cambiado en la ventana. La línea punteada fina marca el valor del primer día de la ventana." },
   { key: "acumulado", label: "Aportes acumulados del mes", desc: "Agua que ha entrado en el mes, contra lo normal a la misma fecha." },
+  { key: "vu_pct", wide: true, label: "Volumen útil (%)", desc: "Porcentaje del volumen útil máximo de hoy, cómo ha cambiado en la ventana y frente a la mediana del mes y al año anterior. Abajo, el cambio de cada día." },
 ];
 function serieV2(dias) {
   const hoy = DATA.ultimo_dato_horario.fecha_hora.slice(0, 10);
@@ -1528,14 +1537,24 @@ function miniNivelVu(key) {
 
 // Volumen util en % del maximo de HOY (no del tope de cada dia): el tope paso
 // de 1.064 a 1.213 hm3 el 11-nov-2026 y el % "del dia" daria un salto falso.
+// Tarjeta ancha (ultima de la grilla): grafica principal + cambio diario abajo
+// (mismo eje de fechas, sin doble eje) + fila de indicadores.
 function miniVuPct(datos) {
-  const c = marcoMini("vu_pct"), { svg, W, H, M } = c;
-  const ref = DATA.volumen_util_max_hm3;
-  const pct = datos.map(d => d.volumen_util_hm3 / ref * 100);
+  const ref = DATA.volumen_util_max_hm3, aPct = v => v / ref * 100;
+  const pct = datos.map(d => aPct(d.volumen_util_hm3));
   const umb = datos.map(d => DATA.umbrales_vu_por_mes.find(t => t.mes === d.mes));
-  const aPct = v => v / ref * 100;
-  const lo = Math.min(...pct, ...umb.map(t => aPct(t.umbral_rojo_P10)));
-  const esc = niceScale(Math.max(0, lo - Math.max(1, (100 - lo) * 0.06)), 100, 5);  // el volumen util no pasa de 100 %
+  // mismo mes del anio anterior (promedio mensual del registro)
+  const vuMes = (a, m) => { const r = DATA.detalle_mensual.find(q => q.anio === a && q.mes === m); return r && r.valor_vu != null ? aPct(r.valor_vu) : null; };
+  const previo = datos.map(d => vuMes(parseInt(d.fecha.slice(0, 4), 10) - 1, d.mes));
+  const delta = pct.map((v, i) => i === 0 ? null : v - pct[i - 1]);
+
+  const svg = document.getElementById("chart-rf-vu_pct"), svgD = document.getElementById("chart-rf-vu_pct-delta");
+  const W = anchoDe(svg, 300, 1400), H = W < 520 ? 230 : 300, HD = W < 520 ? 96 : 116;
+  prepararSvg(svg, W, H); prepararSvg(svgD, W, HD);
+  const M = { top: 12, right: W < 520 ? 58 : 74, bottom: 24, left: W < 520 ? 44 : 52 };
+  const c = { svg, W, H, M };
+  const lo = Math.min(...pct, ...previo.filter(v => v != null), ...umb.map(t => aPct(t.umbral_rojo_P10)));
+  const esc = niceScale(Math.max(0, lo - Math.max(1, (100 - lo) * 0.06)), 100, 6);  // el volumen util no pasa de 100 %
   const x = scaleLinear([0, datos.length - 1], [M.left, W - M.right]), y = scaleLinear([esc.min, esc.max], [H - M.bottom, M.top]);
   const xs = datos.map((_, i) => x(i));
   const clamp = v => y(Math.max(esc.min, Math.min(esc.max, v)));
@@ -1550,24 +1569,77 @@ function miniVuPct(datos) {
       }
     });
   ejeY(svg, esc, y, M.left, W - M.right, 10);
-  if (100 <= esc.max) svg.appendChild(svgEl("line", { x1: M.left, x2: W - M.right, y1: y(100), y2: y(100), stroke: "var(--ink)", "stroke-width": 1.3, "stroke-dasharray": "5 3", opacity: 0.7 }));
-  // primer dia de la ventana como referencia del cambio
+  svg.appendChild(svgEl("line", { x1: M.left, x2: W - M.right, y1: y(100), y2: y(100), stroke: "var(--ink)", "stroke-width": 1.3, "stroke-dasharray": "5 3", opacity: 0.7 }));
   svg.appendChild(svgEl("line", { x1: M.left, x2: W - M.right, y1: y(pct[0]), y2: y(pct[0]), stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "2 3", opacity: 0.8 }));
-  svg.appendChild(svgEl("path", { d: pathLinea(xs, pct.map(y)), fill: "none", stroke: "var(--accent)", "stroke-width": 2.2 }));
-  svg.appendChild(svgEl("circle", { cx: xs[xs.length - 1], cy: y(pct[pct.length - 1]), r: 4.5, fill: "var(--accent)", stroke: "var(--panel)", "stroke-width": 2 }));
-  const cambio = pct[pct.length - 1] - pct[0];
+  // anio anterior: escalones por mes
+  let dPrev = "", abierto = false;
+  previo.forEach((v, i) => {
+    if (v == null) { abierto = false; return; }
+    const x0 = i === 0 ? xs[0] : (xs[i] + xs[i - 1]) / 2, x1 = i === xs.length - 1 ? xs[i] : (xs[i] + xs[i + 1]) / 2;
+    dPrev += `${abierto && previo[i - 1] === v ? "L" : "M"}${x0},${y(v)} L${x1},${y(v)} `; abierto = true;
+  });
+  if (dPrev) svg.appendChild(svgEl("path", { d: dPrev, fill: "none", stroke: "var(--nino)", "stroke-width": 1.6, "stroke-dasharray": "6 3", opacity: 0.9 }));
+  svg.appendChild(svgEl("path", { d: pathBanda(xs, pct.map(() => y(esc.min)), pct.map(y)), fill: "var(--accent)", opacity: 0.08 }));
+  svg.appendChild(svgEl("path", { d: pathLinea(xs, pct.map(y)), fill: "none", stroke: "var(--accent)", "stroke-width": 2.4 }));
+  const iMin = pct.indexOf(Math.min(...pct)), iMax = pct.indexOf(Math.max(...pct));
+  [iMin, iMax].forEach(i => { if (i !== pct.length - 1) svg.appendChild(svgEl("circle", { cx: xs[i], cy: y(pct[i]), r: 3.5, fill: "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.6 })); });
+  svg.appendChild(svgEl("circle", { cx: xs[xs.length - 1], cy: y(pct[pct.length - 1]), r: 5, fill: "var(--accent)", stroke: "var(--panel)", "stroke-width": 2 }));
+  const uPrev = previo[previo.length - 1];
   etiquetasDerecha(svg, [
-    100 <= esc.max ? { y: y(100), texto: "100 %", color: "var(--muted)" } : null,
-    { y: y(pct[0]), texto: fmt(pct[0], 1), color: "var(--muted)" },
-  ], W - M.right + 4, 11);
+    { y: y(pct[pct.length - 1]), texto: `${fmt(pct[pct.length - 1], 1)} %`, color: "var(--accent)", bold: true },
+    { y: y(100), texto: "100 %", color: "var(--muted)" },
+    { y: y(pct[0]), texto: `${fmt(pct[0], 1)} ini`, color: "var(--muted)" },
+    uPrev != null ? { y: y(uPrev), texto: `${fmt(uPrev, 1)} ${parseInt(datos[datos.length - 1].fecha.slice(0, 4), 10) - 1}`, color: "var(--nino)" } : null,
+  ], W - M.right + 4, 12);
   ejeXDias(c, datos.map(d => etiquetaCorta(d.fecha)), x);
-  hoverMini(c, datos.length, x, i => `<b>${datos[i].fecha}${datos[i].esHoy ? " · hoy (parcial)" : ""}</b>`
+
+  // panel inferior: cambio diario en puntos
+  const MD = { top: 16, bottom: 20 };
+  const lim = Math.max(0.3, ...delta.filter(v => v != null).map(Math.abs));
+  const escD = niceScale(-lim, lim, 3);
+  const yd = scaleLinear([escD.min, escD.max], [HD - MD.bottom, MD.top]);
+  ejeY(svgD, escD, yd, M.left, W - M.right, 10);
+  svgD.appendChild(svgEl("line", { x1: M.left, x2: W - M.right, y1: yd(0), y2: yd(0), stroke: "var(--line-strong)", "stroke-width": 1.1 }));
+  const bw = Math.max(1.5, (W - M.left - M.right) / datos.length * 0.66);
+  delta.forEach((v, i) => { if (v == null) return;
+    svgD.appendChild(svgEl("rect", { x: xs[i] - bw / 2, y: Math.min(yd(v), yd(0)), width: bw, height: Math.max(1, Math.abs(yd(v) - yd(0))),
+      fill: v >= 0 ? "var(--bal-up)" : "var(--bal-down)", rx: Math.min(2, bw / 3), opacity: datos[i].esHoy ? 0.55 : 0.9 })); });
+  const tD = svgEl("text", { x: M.left, y: 10, "font-size": "10.5", "font-weight": "700" });
+  tD.textContent = "Cambio diario (puntos de %)"; tD.setAttribute("fill", "var(--faint)"); svgD.appendChild(tD);
+
+  const filas = i => `<b>${datos[i].fecha}${datos[i].esHoy ? " · hoy (parcial)" : ""}</b>`
     + fila("Volumen útil", `${fmt(pct[i], 1)} % · ${fmt(datos[i].volumen_util_hm3, 0)} hm³`)
-    + (i > 0 ? fila("Cambio en el día", `${signo(pct[i] - pct[i - 1], 2)} puntos`) : "")
-    + fila(`Cambio desde ${etiquetaCorta(datos[0].fecha)}`, `${signo(pct[i] - pct[0], 2)} puntos`),
-    i => [{ y: y(pct[i]), color: "var(--accent)" }]);
-  const ud = DATA.ultimo_dato_horario;
-  return `${fmt(ud.volumen_util_hm3 / ref * 100, 1)} <small>% · <span style="color:${cambio >= 0 ? "var(--bal-up)" : "var(--bal-down)"}">${signo(cambio, 2)} puntos</span> en ${datos.length} días</small>`;
+    + (delta[i] != null ? fila("Cambio en el día", `${signo(delta[i], 2)} puntos`) : "")
+    + fila(`Cambio desde ${etiquetaCorta(datos[0].fecha)}`, `${signo(pct[i] - pct[0], 2)} puntos`)
+    + (rango(datos[i].mes, "volumen_util_hm3") ? fila("vs. mediana del mes", `${signo(pct[i] - aPct(rango(datos[i].mes, "volumen_util_hm3").p50), 2)} puntos`) : "")
+    + (previo[i] != null ? fila(`Promedio de ${MESES_CORTO[datos[i].mes - 1]} ${parseInt(datos[i].fecha.slice(0, 4), 10) - 1}`, `${fmt(previo[i], 1)} %`) : "");
+  hoverMini(c, datos.length, x, filas, i => [{ y: y(pct[i]), color: "var(--accent)" }]);
+  hoverMini({ svg: svgD, W, H: HD, M: { ...M, top: MD.top, bottom: MD.bottom } }, datos.length, x, filas);
+
+  // indicadores (7 y 30 dias siempre sobre la serie completa, no la ventana)
+  const todo = V2.diario_reciente.map(d => aPct(d.volumen_util_hm3)), n = todo.length, hoyP = todo[n - 1];
+  const cambioN = k => n > k ? hoyP - todo[n - 1 - k] : null;
+  const ritmo = cambioN(7) != null ? cambioN(7) / 7 : null;
+  const rMes = rango(datos[datos.length - 1].mes, "volumen_util_hm3"), medHoy = rMes ? aPct(rMes.p50) : null;
+  const col = v => v == null ? "var(--muted)" : v >= 0 ? "var(--bal-up)" : "var(--bal-down)";
+  let alRitmo = "estable";
+  if (ritmo != null && ritmo > 0.05) alRitmo = `100 % en ~${fmt((100 - hoyP) / ritmo, 0)} días`;
+  else if (ritmo != null && ritmo < -0.05) {
+    const corte = aPct(umb[umb.length - 1].umbral_naranja_P25);
+    alRitmo = hoyP > corte ? `banda Vigilancia en ~${fmt((hoyP - corte) / -ritmo, 0)} días` : "ya en Vigilancia o más abajo";
+  }
+  const st = (k, v, sub, color) => `<div class="vu-stat"><div class="vu-stat-k">${k}</div><div class="vu-stat-v mono" style="color:${color || "var(--ink)"}">${v}</div>${sub ? `<div class="vu-stat-s">${sub}</div>` : ""}</div>`;
+  document.getElementById("rf-stats-vu_pct").innerHTML = [
+    st("Cambio 7 días", `${signo(cambioN(7), 2)}`, "puntos", col(cambioN(7))),
+    st(`Cambio en ${datos.length} días`, `${signo(pct[pct.length - 1] - pct[0], 2)}`, `puntos · desde ${etiquetaCorta(datos[0].fecha)}`, col(pct[pct.length - 1] - pct[0])),
+    st("Ritmo reciente", `${signo(ritmo, 2)}`, `puntos/día (7 días) · ${alRitmo}`, col(ritmo)),
+    st("Mínimo de la ventana", `${fmt(pct[iMin], 1)} %`, etiquetaCorta(datos[iMin].fecha)),
+    st("Máximo de la ventana", `${fmt(pct[iMax], 1)} %`, etiquetaCorta(datos[iMax].fecha)),
+    medHoy != null ? st(`vs. mediana de ${MESES_LARGO[datos[datos.length - 1].mes - 1]}`, `${signo(hoyP - medHoy, 2)}`, `puntos · mediana ${fmt(medHoy, 1)} %`, col(hoyP - medHoy)) : "",
+    uPrev != null ? st("vs. hace un año", `${signo(hoyP - uPrev, 2)}`, `puntos · promedio del mes en ${parseInt(datos[datos.length - 1].fecha.slice(0, 4), 10) - 1}: ${fmt(uPrev, 1)} %`, col(hoyP - uPrev)) : "",
+  ].join("");
+  const cambio = pct[pct.length - 1] - pct[0];
+  return `${fmt(aPct(DATA.ultimo_dato_horario.volumen_util_hm3), 1)} <small>% de ${fmt(ref, 0)} hm³ · <span style="color:${col(cambio)}">${signo(cambio, 2)} puntos</span> en ${datos.length} días</small>`;
 }
 
 function miniAcumulado() {
@@ -1696,13 +1768,16 @@ const prom_mes = DATA.promedios_mes_actual.mes;
 
 function initRecienteGrid() {
   document.getElementById("rf-grid").innerHTML = RF_CARDS.map(v => `
-    <div class="rf-card">
+    <div class="rf-card${v.wide ? " rf-card-wide" : ""}">
       <div class="rf-card-head">
         <div class="rf-card-label">${v.label}</div>
         <div class="rf-card-value" id="rf-val-${v.key}"></div>
       </div>
       <div class="rf-card-desc">${v.desc}</div>
+      ${v.wide ? `<div class="vu-stats" id="rf-stats-${v.key}"></div>` : ""}
       <div><svg id="chart-rf-${v.key}"></svg></div>
+      ${v.wide ? `<div><svg id="chart-rf-${v.key}-delta"></svg></div>
+      <div class="rf-leyenda-vu"><span><i style="border-color:var(--accent);border-top-width:2.4px"></i>Volumen útil del día</span><span><i style="border-color:var(--nino);border-top-style:dashed"></i>Promedio del mismo mes, año anterior</span><span><i style="border-color:var(--muted);border-top-style:dotted"></i>Valor del primer día de la ventana</span><span><i style="border-color:var(--ink);border-top-style:dashed"></i>100 % (máximo de hoy)</span><span>○ mínimo y máximo de la ventana</span></div>` : ""}
     </div>
   `).join("");
 
